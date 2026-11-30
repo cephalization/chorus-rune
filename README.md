@@ -1,6 +1,6 @@
 # chorus-rune
 
-A voice-first desktop client for [Chorus](https://github.com/cephalization/teno-reborn), built
+A voice-first desktop client for [Chorus](https://github.com/cephalization/chorus), built
 with [Rune](https://github.com/anomalyco/rune). You sign in to a Chorus console, join its main
 room, and talk. The transcript rolls up the screen: each new line pushes the others up and
 fainter, and while anyone is speaking the lines already on screen dim.
