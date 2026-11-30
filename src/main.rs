@@ -7,6 +7,8 @@
 mod app;
 mod audio;
 mod chorus;
+#[cfg(test)]
+mod live_tests;
 mod net;
 mod settings;
 #[cfg(test)]

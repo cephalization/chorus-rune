@@ -1,0 +1,8 @@
+{
+  "name": "mock-chorus",
+  "private": true,
+  "type": "module",
+  "description": "A stand-in for a Chorus console's sign-in and main-room sockets, for working on the app without the stack.",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": { "ws": "^8.18.0" }
+}
