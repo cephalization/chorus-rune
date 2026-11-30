@@ -27,11 +27,17 @@ room. Your password isn't stored anywhere.
 | `--email` | `CHORUS_EMAIL` | Your console account. |
 | | `CHORUS_PASSWORD` | Signs in at launch without the form. |
 | | `CHORUS_RUNE_CONFIG` | Where `settings.json` lives. |
+| | `CHORUS_NOISE_SUPPRESSION` | `0` turns off the microphone's noise removal (see below). |
 
 ## Using it
 
-- **Joining:** after you sign in, the app joins the room and its voice call. Just talk. Speech is detected by level, as in the
-  console: two loud 20 ms frames start sending, and 300 ms of quiet ends the utterance.
+- **Joining:** after you sign in, the app joins the room and its voice call. Just talk.
+- **Background noise:** the microphone goes through [RNNoise](https://github.com/jneem/nnnoiseless), a small noise-removal
+  network built into the app, before anything is sent. It takes out steady and sudden noise (fans, traffic, hammering) and
+  says how likely each 20 ms frame is to be a voice. Speech starts after three frames in a row that are both loud and
+  voice-like, and 300 ms of quiet ends the utterance. What's sent is the cleaned audio, and Chorus's speech-to-text
+  (Parakeet) still does the transcribing. `CHORUS_NOISE_SUPPRESSION=0` turns it off and goes back to deciding by level alone,
+  as the console does. Other voices in the room (a TV, a baby crying) are voices to it, and still get through.
 - **The orb:** it grows with whoever is speaking. It's blue when it's you and violet when it's the agent. Tap it while the agent
   is talking to stop the reply, for everyone in the room.
 - **Controls:** **Mute** and **Leave call / Join call** are at the bottom. **Type instead…** sends a typed line.
@@ -74,7 +80,7 @@ the console's socket check allows.
 | `src/view.rs` | The sign-in form and the room |
 | `src/transcript.rs` | The rolling transcript and its fading |
 | `src/net.rs` | The room and voice sockets, each on its own thread, reconnecting |
-| `src/audio.rs` | Microphone → speech gate → Opus. Agent clips and other callers → mixer → speaker (cpal) |
+| `src/audio.rs` | Microphone → RNNoise → speech gate → Opus. Agent clips and other callers → mixer → speaker (cpal) |
 | `src/chorus.rs` | Addresses, sign-in, and the message formats |
 | `src/settings.rs` | What's remembered, and the launch flags |
 | `tools/mock-chorus` | A stand-in console for working without the stack |

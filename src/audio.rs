@@ -2,8 +2,9 @@
 //!
 //! - [`Speaker`] plays the agent's clips (Ogg Opus) and other callers' packets through the
 //!   default output device, mixed, and measures how loud the agent is.
-//! - [`Microphone`] reads the default input device, tells speech from the room's background
-//!   by level (as the console does), and hands out Opus packets only while you speak.
+//! - [`Microphone`] reads the default input device, takes the room's noise out of it
+//!   ([`Denoiser`], RNNoise), tells speech from what's left by level and by RNNoise's own
+//!   voice detection, and hands out Opus packets only while you speak.
 //!
 //! The devices run on threads of their own: cpal streams aren't `Send` on every platform, so
 //! each is made, kept and dropped on one thread.
@@ -45,39 +46,97 @@ pub fn rms(frame: &[f32]) -> f32 {
     (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt()
 }
 
-/// Speech or not, frame by frame, from level alone: two loud frames start it, 300 ms of quiet
-/// ends it. "Loud" is three times the room's background level, which it follows slowly. While
-/// the agent is talking through the speakers the bar is higher, so its own voice coming back
-/// through the microphone doesn't count as you speaking (headphones avoid that altogether).
+/// Consecutive frames (60 ms) that are loud and sound like a voice before speech starts. The
+/// lead-in still sends what came just before them.
+const START_FRAMES: u32 = 3;
+/// How sure RNNoise has to be that a frame is a voice for it to start speech, and (lower) to
+/// keep it going through softer syllables.
+const VOICE_START: f32 = 0.6;
+const VOICE_HOLD: f32 = 0.3;
+
+/// Speech or not, frame by frame. A frame counts when it's loud (three times the room's
+/// background level, which the gate follows slowly) and sounds like a voice; three in a row
+/// start speech, and 300 ms without a loud one ends it. Knocks, hammering and hum are loud but
+/// not voices, so they don't start anything. While the agent is talking through the speakers
+/// the bar is higher, so its own voice coming back through the microphone doesn't count as you
+/// speaking (headphones avoid that altogether).
 #[derive(Debug, Clone)]
 pub struct Gate {
     floor: f32,
-    loud: u32,
+    voiced: u32,
     sending: u32,
 }
 
 impl Default for Gate {
     fn default() -> Self {
-        Gate { floor: 0.004, loud: 0, sending: 0 }
+        Gate { floor: 0.004, voiced: 0, sending: 0 }
     }
 }
 
 impl Gate {
-    /// Feed one frame's level; true while speech is going on.
-    pub fn step(&mut self, level: f32, agent_level: f32) -> bool {
+    /// Feed one frame's level, how likely it is to be a voice (0–1; 1 without a detector), and
+    /// how loud the agent is; true while speech is going on.
+    pub fn step(&mut self, level: f32, voice: f32, agent_level: f32) -> bool {
         let bar = (0.012f32).max(self.floor * 3.0).max(agent_level * 2.5);
         let is_loud = level > bar;
         if !is_loud {
             self.floor = self.floor * 0.98 + level * 0.02;
         }
-        self.loud = if is_loud { self.loud + 1 } else { 0 };
-        if self.loud >= 2 {
+        self.voiced = if is_loud && voice >= VOICE_START { self.voiced + 1 } else { 0 };
+        if self.voiced >= START_FRAMES || (self.sending > 0 && is_loud && voice >= VOICE_HOLD) {
             self.sending = TRAIL_FRAMES;
         } else if self.sending > 0 {
             self.sending -= 1;
         }
         self.sending > 0
     }
+}
+
+/// Takes steady and sudden background noise (fans, traffic, building work) out of the
+/// microphone with RNNoise, a small recurrent network built into the app, and says how likely
+/// each frame is to be a voice. Works on 48 kHz audio, which is what the encoder takes anyway.
+/// It adds 10 ms of delay.
+pub struct Denoiser {
+    state: Box<nnnoiseless::DenoiseState<'static>>,
+    input: [f32; nnnoiseless::FRAME_SIZE],
+    output: [f32; nnnoiseless::FRAME_SIZE],
+}
+
+impl Default for Denoiser {
+    fn default() -> Self {
+        Denoiser {
+            state: nnnoiseless::DenoiseState::new(),
+            input: [0.0; nnnoiseless::FRAME_SIZE],
+            output: [0.0; nnnoiseless::FRAME_SIZE],
+        }
+    }
+}
+
+impl Denoiser {
+    /// Cleans one 20 ms frame in place; returns how likely it is to hold a voice (0–1).
+    pub fn process(&mut self, frame: &mut [f32]) -> f32 {
+        let mut voice = 0.0f32;
+        // RNNoise takes 10 ms at a time, at 16-bit scale.
+        for half in frame.chunks_mut(nnnoiseless::FRAME_SIZE) {
+            if half.len() < nnnoiseless::FRAME_SIZE {
+                break;
+            }
+            for (i, s) in half.iter().enumerate() {
+                self.input[i] = s * 32768.0;
+            }
+            voice = voice.max(self.state.process_frame(&mut self.output, &self.input));
+            for (s, o) in half.iter_mut().zip(self.output.iter()) {
+                *s = (o / 32768.0).clamp(-1.0, 1.0);
+            }
+        }
+        voice
+    }
+}
+
+/// Noise suppression is on unless `CHORUS_NOISE_SUPPRESSION` is `0`, `off` or `false`: for
+/// comparing, or a microphone that already does its own.
+pub fn noise_suppression_wanted(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "off" | "false" | "no"))
 }
 
 /// Linear-interpolation resampler, mono, streaming.
@@ -363,9 +422,10 @@ impl Microphone {
             .map_err(|e| e.to_string())?;
         let rate = opened.recv().map_err(|_| "the microphone thread ended".to_string())??;
         let (l, sp, mu) = (level.clone(), speaking.clone(), muted.clone());
+        let denoise = noise_suppression_wanted(std::env::var("CHORUS_NOISE_SUPPRESSION").ok().as_deref());
         thread::Builder::new()
             .name("encoder".into())
-            .spawn(move || encode_loop(samples_rx, rate, packets, l, sp, mu, agent_level))
+            .spawn(move || encode_loop(samples_rx, rate, packets, l, sp, mu, agent_level, denoise))
             .map_err(|e| e.to_string())?;
         Ok(Microphone { muted, stop })
     }
@@ -377,6 +437,7 @@ impl Drop for Microphone {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_loop(
     samples: Receiver<Vec<f32>>,
     rate: u32,
@@ -385,6 +446,7 @@ fn encode_loop(
     speaking: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     agent_level: Arc<Level>,
+    denoise: bool,
 ) {
     let Ok(mut encoder) = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip) else {
         eprintln!("microphone: the Opus encoder couldn't be made");
@@ -394,16 +456,19 @@ fn encode_loop(
     let mut resampler = Resampler::new(rate, RATE);
     let mut pending: Vec<f32> = Vec::with_capacity(FRAME * 4);
     let mut gate = Gate::default();
+    let mut denoiser = denoise.then(Denoiser::default);
     let mut lead: VecDeque<Vec<u8>> = VecDeque::new();
     let mut out = [0u8; 1500];
     // Ends when the microphone stops (its sender drops) or the socket side goes away.
     while let Ok(chunk) = samples.recv() {
         resampler.process(&chunk, &mut pending);
         while pending.len() >= FRAME {
-            let frame: Vec<f32> = pending.drain(..FRAME).collect();
+            let mut frame: Vec<f32> = pending.drain(..FRAME).collect();
+            // What's sent is the cleaned audio, so the speech-to-text hears less of the room too.
+            let voice = denoiser.as_mut().map_or(1.0, |d| d.process(&mut frame));
             let l = rms(&frame);
             level.set(l);
-            let speech = gate.step(l, agent_level.get());
+            let speech = gate.step(l, voice, agent_level.get());
             let is_muted = muted.load(Ordering::Relaxed);
             speaking.store(speech && !is_muted, Ordering::Relaxed);
             let Ok(n) = encoder.encode_float(&frame, &mut out) else { continue };
@@ -482,26 +547,125 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_opens_on_two_loud_frames_and_closes_after_300_ms_of_quiet() {
+    fn the_gate_opens_on_three_loud_voiced_frames_and_closes_after_300_ms_of_quiet() {
         let mut g = Gate::default();
         for _ in 0..50 {
-            assert!(!g.step(0.003, 0.0), "background noise isn't speech");
+            assert!(!g.step(0.003, 0.9, 0.0), "background noise isn't speech");
         }
-        assert!(!g.step(0.2, 0.0), "one loud frame isn't enough");
-        assert!(g.step(0.2, 0.0), "two are");
-        let quiet = (0..20).take_while(|_| g.step(0.003, 0.0)).count();
+        assert!(!g.step(0.2, 0.9, 0.0), "one loud frame isn't enough");
+        assert!(!g.step(0.2, 0.9, 0.0), "nor two");
+        assert!(g.step(0.2, 0.9, 0.0), "three are");
+        let quiet = (0..20).take_while(|_| g.step(0.003, 0.0, 0.0)).count();
         assert_eq!(quiet, 14, "speech holds for the trailing frames, then ends");
+    }
+
+    #[test]
+    fn loud_without_a_voice_isnt_speech() {
+        let mut g = Gate::default();
+        for _ in 0..50 {
+            assert!(!g.step(0.2, 0.1, 0.0), "a knock or a drill is loud, but not a voice");
+        }
+        for _ in 0..3 {
+            g.step(0.2, 0.9, 0.0);
+        }
+        assert!(g.step(0.2, 0.9, 0.0));
+        for _ in 0..30 {
+            assert!(g.step(0.2, 0.4, 0.0), "a softer syllable keeps it going");
+        }
     }
 
     #[test]
     fn the_agent_talking_raises_the_bar() {
         let mut g = Gate::default();
         for _ in 0..5 {
-            assert!(!g.step(0.05, 0.1), "its own voice coming back isn't you");
+            assert!(!g.step(0.05, 0.9, 0.1), "its own voice coming back isn't you");
         }
         let mut g = Gate::default();
-        g.step(0.05, 0.0);
-        assert!(g.step(0.05, 0.0));
+        g.step(0.05, 0.9, 0.0);
+        g.step(0.05, 0.9, 0.0);
+        assert!(g.step(0.05, 0.9, 0.0));
+    }
+
+    #[test]
+    fn noise_suppression_is_on_unless_turned_off() {
+        assert!(noise_suppression_wanted(None));
+        assert!(noise_suppression_wanted(Some("1")));
+        assert!(!noise_suppression_wanted(Some("0")));
+        assert!(!noise_suppression_wanted(Some(" Off ")));
+    }
+
+    /// Two seconds of a synthesised voice (espeak-ng), 22.05 kHz 16-bit mono.
+    fn speech_at_44k() -> Vec<f32> {
+        let bytes = include_bytes!("../tests/fixtures/speech-22050.s16le");
+        let raw: Vec<f32> =
+            bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as f32 / 32768.0 * 0.5).collect();
+        // As a 44.1 kHz microphone would deliver it.
+        let mut out = Vec::new();
+        Resampler::new(22_050, 44_100).process(&raw, &mut out);
+        out
+    }
+
+    /// Building work, at 44.1 kHz: a hammer every 0.45 s, and a drill on and off.
+    fn construction(secs: f32) -> Vec<f32> {
+        let mut seed = 7u64;
+        let mut noise = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ((seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+        };
+        let mut low = 0.0f32;
+        (0..(44_100.0 * secs) as usize)
+            .map(|i| {
+                let t = i as f32 / 44_100.0;
+                low = low * 0.6 + noise() * 0.4;
+                let hammer = 0.25 * (-(t % 0.45) * 40.0).exp() * low;
+                let drill = if (t / 1.7) as i32 % 2 == 0 {
+                    0.02 * noise() + 0.015 * (t * 180.0 * std::f32::consts::TAU).sin()
+                } else {
+                    0.0
+                };
+                hammer + drill + 0.002 * noise()
+            })
+            .collect()
+    }
+
+    fn run_encoder(input: Vec<Vec<f32>>, denoise: bool) -> (Vec<Vec<u8>>, bool) {
+        let (samples, samples_rx) = mpsc::channel();
+        let (packets, packets_rx) = mpsc::channel();
+        let (speaking, muted) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (sp, mu) = (speaking.clone(), muted.clone());
+        let worker = thread::spawn(move || {
+            encode_loop(samples_rx, 44_100, packets, Arc::default(), sp, mu, Arc::new(Level::default()), denoise)
+        });
+        for chunk in input {
+            samples.send(chunk).unwrap();
+        }
+        drop(samples);
+        worker.join().unwrap();
+        (packets_rx.try_iter().collect(), speaking.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn building_work_alone_sends_nothing_once_the_noise_is_taken_out() {
+        let (sent, _) = run_encoder(vec![construction(8.0)], true);
+        assert_eq!(sent.len(), 0, "hammering and drilling aren't speech");
+        let (sent, _) = run_encoder(vec![construction(8.0)], false);
+        assert!(sent.len() > 100, "by level alone they were: {} packets", sent.len());
+    }
+
+    #[test]
+    fn speech_over_building_work_still_gets_through() {
+        let speech = speech_at_44k();
+        let mut mixed = construction(1.0 + speech.len() as f32 / 44_100.0 + 1.0);
+        for (i, s) in speech.iter().enumerate() {
+            mixed[44_100 + i] += s;
+        }
+        let (sent, speaking) = run_encoder(vec![mixed], true);
+        let frames = speech.len() / 882;
+        assert!(sent.len() * 10 >= frames * 7, "{} packets for {frames} frames of speech", sent.len());
+        assert!(sent.len() <= frames + 40, "and not much of the noise around it: {}", sent.len());
+        assert!(!speaking, "and it stops");
     }
 
     #[test]
@@ -564,27 +728,16 @@ mod tests {
 
     #[test]
     fn the_encoder_sends_speech_with_its_lead_in_and_nothing_else() {
-        let (samples, samples_rx) = mpsc::channel();
-        let (packets, packets_rx) = mpsc::channel();
-        let (level, speaking, muted) =
-            (Arc::new(Level::default()), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let (l, sp, mu) = (level.clone(), speaking.clone(), muted.clone());
-        // A 44.1 kHz microphone: one second of near-silence, half a second of tone, one of silence.
-        let worker =
-            thread::spawn(move || encode_loop(samples_rx, 44_100, packets, l, sp, mu, Arc::new(Level::default())));
+        // A 44.1 kHz microphone, without noise suppression: one second of near-silence, half a
+        // second of tone, one of silence.
         let chunk = |amp: f32, secs: f32| -> Vec<f32> {
             (0..(44_100.0 * secs) as usize).map(|i| amp * (i as f32 * 0.0627).sin()).collect()
         };
-        samples.send(chunk(0.001, 1.0)).unwrap();
-        samples.send(chunk(0.3, 0.5)).unwrap();
-        samples.send(chunk(0.0, 1.0)).unwrap();
-        drop(samples);
-        worker.join().unwrap();
-        let sent: Vec<Vec<u8>> = packets_rx.try_iter().collect();
-        // 25 frames of tone (less the one it takes to be sure), 10 of lead-in, 15 of trailing quiet.
+        let (sent, speaking) = run_encoder(vec![chunk(0.001, 1.0), chunk(0.3, 0.5), chunk(0.0, 1.0)], false);
+        // 25 frames of tone (less the two it takes to be sure), 10 of lead-in, 15 of trailing quiet.
         assert!((45..=52).contains(&sent.len()), "{} packets", sent.len());
         assert!(sent.iter().all(|p| !p.is_empty() && p.len() < 1500));
-        assert!(!speaking.load(Ordering::Relaxed), "and it stops");
+        assert!(!speaking, "and it stops");
     }
 
     #[test]
@@ -594,7 +747,7 @@ mod tests {
         let muted = Arc::new(AtomicBool::new(true));
         let m = muted.clone();
         let worker = thread::spawn(move || {
-            encode_loop(samples_rx, RATE, packets, Arc::default(), Arc::default(), m, Arc::new(Level::default()))
+            encode_loop(samples_rx, RATE, packets, Arc::default(), Arc::default(), m, Arc::new(Level::default()), true)
         });
         samples.send(tone(RATE as usize, 0.3)).unwrap();
         drop(samples);
