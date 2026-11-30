@@ -254,7 +254,7 @@ fn orb(s: &State) -> El {
     } else if let Link::Refused(why) = &s.voice_link {
         why.clone()
     } else if !s.in_call() {
-        "Not in the call. Type below, or join the call.".into()
+        "Not in the call. Tap the orb to join, or type below.".into()
     } else if s.voice_link != Link::Up {
         "Joining the call…".into()
     } else if s.muted {

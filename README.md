@@ -32,7 +32,8 @@ room. Your password isn't stored anywhere.
 
 ## Using it
 
-- **Joining:** after you sign in, the app joins the room and its voice call. Just talk.
+- **Joining:** after you sign in, the app joins the room but not its voice call, so the microphone stays closed until you
+  ask for it. Tap the orb or **Join call** (or **Join call** in the menu bar menu) to start talking.
 - **Background noise:** the microphone goes through [RNNoise](https://github.com/jneem/nnnoiseless), a small noise-removal
   network built into the app, before anything is sent. It takes out steady and sudden noise (fans, traffic, hammering) and
   says how likely each 20 ms frame is to be a voice. Speech starts after three frames in a row that are both loud and
@@ -79,7 +80,8 @@ cargo run --release -- --menubar
 ```
 
 With `--menubar` the app has no Dock icon and no window at launch. It's an icon in the menu bar
-(the system tray on Linux and Windows), and the call carries on whether its panel is open or not.
+(the system tray on Linux and Windows). Once you've joined the call, it carries on whether the panel is open or not:
+the microphone keeps listening and you keep hearing the agent. Mute or leave from the icon's menu without opening it.
 
 - **Click the icon** to open the room in a small panel under it: the transcript, the orb, Mute,
   Leave/Join call and the typing field, the same as the window. Click the icon again, press Escape, or click anywhere

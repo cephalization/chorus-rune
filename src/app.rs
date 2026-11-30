@@ -217,9 +217,9 @@ fn signed_in(s: &mut State, _tx: &mut Tx, server: Server, session: Session) {
         s.audio_problem = problem;
         start_meter(s);
     }
+    // The room only: the call (and the microphone) waits until you join it, from the orb,
+    // the Join call button or the menu bar menu.
     connect_room(s);
-    // Voice first: join the call straight away.
-    join_call(s);
 }
 
 fn events(handle: &AppHandle<State>) -> impl Fn(Event) + Send + 'static {
