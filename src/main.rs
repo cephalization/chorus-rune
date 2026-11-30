@@ -17,7 +17,7 @@ mod transcript;
 mod view;
 
 use app::{Screen, State};
-use rune::{App, AppSpec};
+use rune::{App, AppSpec, Titlebar};
 use settings::Launch;
 use transcript::Who;
 
@@ -82,7 +82,8 @@ fn main() {
         min_size: Some((380.0, 520.0)),
         ..AppSpec::new("Chorus", (560.0, 780.0), placeholder, view::view)
     };
-    let app = App::new(spec);
+    // The app draws its own titlebar: the window's controls sit over the header, clear of it.
+    let app = App::new(spec).titlebar(Titlebar::new(view::TITLEBAR));
     let handle = app.handle();
     app.init(move || {
         // A headless run (snapshots, scripts) neither signs in nor opens devices.

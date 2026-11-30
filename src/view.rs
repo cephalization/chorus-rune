@@ -3,7 +3,7 @@
 use crate::app::{self, Link, Screen, State};
 use crate::transcript::Who;
 use rune::tok::type_;
-use rune::{Color, Cx, El, Spring, TextStyle, Transition, col, el, oklch, oklcha, row, text, text_input};
+use rune::{ChromeInsets, Color, Cx, El, Spring, TextStyle, Transition, col, el, oklch, oklcha, row, text, text_input};
 
 const BG: fn() -> Color = || oklch(0.16, 0.012, 275.0);
 const PANEL: fn() -> Color = || oklcha(1.0, 0.0, 0.0, 0.06);
@@ -20,16 +20,25 @@ const SPEAKER: TextStyle = TextStyle::new(11.5, 600.0);
 const HEADING: TextStyle = TextStyle::new(26.0, 650.0);
 const FIELD: TextStyle = TextStyle::new(15.0, 400.0);
 
-pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
+/// How tall the app's own titlebar is: the room's header, or an empty band to drag by elsewhere.
+/// On macOS the traffic lights sit in it, centred, and `Cx::chrome_insets` says how much they take.
+pub const TITLEBAR: f32 = 52.0;
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let mut insets = cx.chrome_insets();
+    // A headless run (`--chrome`) only reports where the traffic lights would be.
+    insets.leading = insets.leading.max(cx.titlebar_inset());
     let page = col().w_full().h_full().fill(BG()).radial_gradient(
         [0.5, 0.78],
         [520.0, 420.0],
         [(0.0, oklcha(0.35, 0.09, 290.0, 0.35)), (1.0, oklcha(0.16, 0.012, 275.0, 0.0))],
     );
     match s.screen {
-        Screen::Starting => page.center().child(text("Connecting…").font(FIELD).color(MUTED())),
-        Screen::SignIn => page.center().child(sign_in(s)),
-        Screen::Room => page.child(header(s)).child(transcript(s)).child(orb(s)).child(footer(s)),
+        Screen::Starting => page
+            .child(drag_band())
+            .child(col().w_full().grow(1.0).center().child(text("Connecting…").font(FIELD).color(MUTED()))),
+        Screen::SignIn => page.child(drag_band()).child(col().w_full().grow(1.0).center().child(sign_in(s))),
+        Screen::Room => page.child(header(s, insets)).child(transcript(s)).child(orb(s)).child(footer(s)),
     }
 }
 
@@ -111,7 +120,12 @@ fn link_color(l: &Link) -> Color {
     }
 }
 
-fn header(s: &State) -> El {
+/// The titlebar band on screens without a header: nothing in it, but it moves the window.
+fn drag_band() -> El {
+    el().key("titlebar").w_full().h(TITLEBAR).window_drag()
+}
+
+fn header(s: &State, insets: ChromeInsets) -> El {
     let dot =
         el().key("room-dot").size(8.0, 8.0).radius(4.0).fill(link_color(&s.room_link)).motion(Spring::new(0.3, 0.0));
     let people = match s.people {
@@ -132,10 +146,13 @@ fn header(s: &State) -> El {
     row()
         .key("header")
         .w_full()
-        .h(52.0)
-        .px(20.0)
+        .h(TITLEBAR)
+        // Clear of the window's own buttons: the traffic lights on macOS, caption buttons elsewhere.
+        .pl(insets.leading + 16.0)
+        .pr(insets.trailing + 12.0)
         .gap(10.0)
         .center_y()
+        .window_drag()
         .child(dot)
         .child(text("Main room").font(type_::TITLE).color(TEXT()))
         .child(text(people).font(type_::LABEL).color(MUTED()).grow(1.0))
