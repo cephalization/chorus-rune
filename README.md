@@ -25,6 +25,7 @@ room. Your password isn't stored anywhere.
 |---|---|---|
 | `--url` | `CHORUS_URL` | The console's address. With no scheme it's `https://`, or `http://` for `localhost`. |
 | `--email` | `CHORUS_EMAIL` | Your console account. |
+| `--menubar` | `CHORUS_MENUBAR=1` | Runs from the menu bar instead of a window (see below). |
 | | `CHORUS_PASSWORD` | Signs in at launch without the form. |
 | | `CHORUS_RUNE_CONFIG` | Where `settings.json` lives. |
 | | `CHORUS_NOISE_SUPPRESSION` | `0` turns off the microphone's noise removal (see below). |
@@ -71,13 +72,35 @@ Everything goes through the console's address (see `src/chorus.rs`):
 The console fills in who a socket belongs to from the cookie. A native app sends no `Origin`, which
 the console's socket check allows.
 
+## In the menu bar
+
+```sh
+cargo run --release -- --menubar
+```
+
+With `--menubar` the app has no Dock icon and no window at launch. It's an icon in the menu bar
+(the system tray on Linux and Windows), and the call carries on whether its panel is open or not.
+
+- **Click the icon** to open the room in a small panel under it: the transcript, the orb, Mute,
+  Leave/Join call and the typing field, the same as the window. Click the icon again, press Escape, or click anywhere
+  else to put it away.
+- **The icon** shows the call: a ring when you're not in it, a ring with a dot when you are, and the ring struck through
+  when you're muted. Its tooltip says the same, and who's speaking.
+- **Right-click** (or Control-click) for the menu: Open Chorus, Mute microphone, Join/Leave call, Stop the agent's reply,
+  Sign out, and Quit Chorus. ⌘Q quits while the panel is open.
+- On Linux the icon shows only where a tray host runs (KDE, waybar and most bars; GNOME needs an extension), and the
+  panel opens at the top right of the screen, since the tray doesn't say where the icon is. Without a menu bar or tray
+  at all, `--menubar` exits with a message.
+- There's no `.app` bundle yet, so it runs from a terminal (or a script) and doesn't start at login by itself.
+
 ## Layout
 
 | File | |
 |---|---|
 | `src/main.rs` | Launch, and the named scenes for headless snapshots |
 | `src/app.rs` | State and what changes it: sign-in, the links, events |
-| `src/view.rs` | The sign-in form and the room |
+| `src/view.rs` | The sign-in form and the room, in a window or the menu bar panel |
+| `src/menubar.rs` | The menu bar mode: the icon, its menu, and the panel under it |
 | `src/transcript.rs` | The rolling transcript and its fading |
 | `src/net.rs` | The room and voice sockets, each on its own thread, reconnecting |
 | `src/audio.rs` | Microphone → RNNoise → speech gate → Opus. Agent clips and other callers → mixer → speaker (cpal) |
@@ -99,6 +122,7 @@ CHORUS_TEST_URL=localhost:3999 cargo test -- --ignored   # sign-in and both sock
 
 # Snapshots without a window (debug builds, or --features tooling in release)
 cargo run -- --snap room.png --scene room --at 1.2
+cargo run -- --menubar --snap panel.png --scene room --at 1.2   # the menu bar panel
 cargo run -- --list-scenes
 ```
 
