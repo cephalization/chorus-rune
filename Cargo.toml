@@ -1,0 +1,24 @@
+[package]
+name = "chorus-rune"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A voice-first desktop client for Chorus, built with Rune"
+
+[[bin]]
+name = "chorus-rune"
+path = "src/main.rs"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+
+# Cargo does not inherit [patch.crates-io] from dependencies; match Rune's root Cargo.toml at the same rev.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
