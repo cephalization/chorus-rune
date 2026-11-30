@@ -343,12 +343,15 @@ pub fn on_event(s: &mut State, event: Event) {
             link(s, ch, Link::Refused(why));
         }
         Event::Clip => s.agent_speaking = true,
-        Event::Message(_, message) => match message {
+        Event::Message(channel, message) => match message {
             ServerMessage::Room { people, voice } => {
                 s.people = people;
                 s.callers = voice;
             }
             ServerMessage::Stop => s.agent_speaking = false,
+            // Lines belong to the room socket. A console that also sends them on the voice
+            // socket would otherwise show each one twice.
+            ServerMessage::Line(_) if channel == Channel::Voice => {}
             ServerMessage::Line(line) => {
                 s.has_feed = true;
                 let me = s.session.as_ref().map(|x| x.account.name.as_str()).unwrap_or("");

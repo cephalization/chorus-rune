@@ -117,6 +117,16 @@ fn whose_line_it_is_comes_from_the_feed() {
 }
 
 #[test]
+fn a_line_sent_on_both_sockets_shows_once() {
+    let mut s = in_room();
+    let Event::Message(_, message) = line("Coral", "I just caught an R.", true) else { unreachable!() };
+    app::on_event(&mut s, Event::Message(Channel::Voice, message.clone()));
+    app::on_event(&mut s, Event::Message(Channel::Room, message));
+    let texts: Vec<&str> = s.transcript.shown(false).iter().map(|(l, _)| l.text.as_str()).collect();
+    assert_eq!(texts, vec!["I just caught an R."]);
+}
+
+#[test]
 fn room_and_link_events_update_the_header_and_call() {
     let mut s = in_room();
     s.calling = true;
