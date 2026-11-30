@@ -3,6 +3,7 @@
 
 use crate::audio::{Level, Microphone, Speaker};
 use crate::chorus::{self, Server, ServerMessage, Session, VoiceCaller};
+use crate::menubar::MenuBar;
 use crate::net::{self, Channel, Event, Out};
 use crate::settings::{self, Launch, Saved};
 use crate::transcript::{Transcript, Who};
@@ -40,6 +41,10 @@ pub struct Voice {
 pub struct State {
     pub handle: Option<AppHandle<State>>,
     pub screen: Screen,
+    /// Laid out for the menu bar's small panel.
+    pub compact: bool,
+    /// The menu bar glyph, in menu bar mode.
+    pub menubar: Option<Arc<MenuBar>>,
 
     pub url: TextEdit,
     pub email: TextEdit,
@@ -86,6 +91,8 @@ impl State {
         let mut s = State {
             handle,
             screen: Screen::SignIn,
+            compact: launch.menubar,
+            menubar: None,
             url: TextEdit::new(&url),
             email: TextEdit::new(&email),
             password: TextEdit::new(launch.password.as_deref().unwrap_or("")).secure(),

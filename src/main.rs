@@ -1,14 +1,16 @@
 //! A voice-first client for Chorus: sign in to a console, join its main room, and talk.
 //! The transcript rolls up the screen and fades as each of you speaks.
 //!
-//! `chorus-rune [--url <console address>] [--email <email>]`, or `CHORUS_URL`, `CHORUS_EMAIL`
-//! and `CHORUS_PASSWORD`. Headless: `chorus-rune --snap out.png --scene room`.
+//! `chorus-rune [--url <console address>] [--email <email>] [--menubar]`, or `CHORUS_URL`,
+//! `CHORUS_EMAIL`, `CHORUS_PASSWORD` and `CHORUS_MENUBAR=1`. Headless: `chorus-rune --snap out.png
+//! --scene room` (add `--menubar` for the menu bar panel).
 
 mod app;
 mod audio;
 mod chorus;
 #[cfg(test)]
 mod live_tests;
+mod menubar;
 mod net;
 mod settings;
 #[cfg(test)]
@@ -17,12 +19,16 @@ mod transcript;
 mod view;
 
 use app::{Screen, State};
-use rune::{App, AppSpec, Titlebar};
+use rune::{App, AppSpec, Key, KeyEvent, MacWindowOptions, Titlebar, Tx, WindowOptions};
 use settings::Launch;
 use transcript::Who;
 
 fn placeholder() -> State {
     State::new(None, Default::default(), &Launch::default())
+}
+
+fn placeholder_compact() -> State {
+    State::new(None, Default::default(), &Launch { menubar: true, ..Launch::default() })
 }
 
 /// Named states for headless snapshots (`--scene <name>`).
@@ -75,23 +81,82 @@ fn demo_room(s: &mut State) {
     }
 }
 
+/// Escape puts the menu bar panel away; ⌘Q quits (an accessory app has no menu to do it).
+fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match ev.key {
+        Key::Escape if s.compact => {
+            if let Some(bar) = &s.menubar {
+                bar.closed();
+            }
+            tx.close_window();
+        }
+        Key::Command('q') => tx.quit(),
+        _ => return false,
+    }
+    true
+}
+
 fn main() {
     let launch = Launch::from(rune::extra_args(), |k| std::env::var(k).ok());
-    let spec = AppSpec::<State> {
-        scenes: SCENES,
-        min_size: Some((380.0, 520.0)),
-        ..AppSpec::new("Chorus", (560.0, 780.0), placeholder, view::view)
+    let headless = rune::is_headless();
+    let app = if launch.menubar {
+        let spec = AppSpec::<State> {
+            scenes: SCENES,
+            on_key: Some(on_key),
+            min_size: Some(menubar::PANEL),
+            ..AppSpec::new("Chorus", menubar::PANEL, placeholder_compact, view::view)
+        };
+        // A borderless panel that takes keys without bringing the app forward, as menu bar
+        // extras do. It opens from the glyph and closes when it loses focus. On macOS it's
+        // see-through so the system can round its corners; an X server without a compositor
+        // draws a see-through window black, so elsewhere it's opaque and square.
+        let panel = WindowOptions {
+            borderless: true,
+            transparent: cfg!(target_os = "macos"),
+            resizable: false,
+            ..Default::default()
+        }
+        .macos(MacWindowOptions::default().nonactivating_panel(true).corner_radius(14.0).shadow(true));
+        let app = App::new(spec).configured_options(panel).on_focus(menubar::on_focus).on_close(|s, _| {
+            if let Some(bar) = &s.menubar {
+                bar.closed();
+            }
+        });
+        // A headless run renders the panel as a window; a real one starts with only the glyph.
+        if headless { app } else { app.windowless().accessory().turn_scope(|_| {}, menubar::after_turn) }
+    } else {
+        let spec = AppSpec::<State> {
+            scenes: SCENES,
+            on_key: Some(on_key),
+            min_size: Some((380.0, 520.0)),
+            ..AppSpec::new("Chorus", (560.0, 780.0), placeholder, view::view)
+        };
+        // The app draws its own titlebar: the window's controls sit over the header, clear of it.
+        App::new(spec).titlebar(Titlebar::new(view::TITLEBAR))
     };
-    // The app draws its own titlebar: the window's controls sit over the header, clear of it.
-    let app = App::new(spec).titlebar(Titlebar::new(view::TITLEBAR));
     let handle = app.handle();
+    let bar = if launch.menubar && !headless {
+        match menubar::MenuBar::install(handle.clone()) {
+            Ok(bar) => Some(bar),
+            Err(e) => {
+                eprintln!("chorus: there's no menu bar or tray to put the icon in ({e}); run without --menubar.");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     app.init(move || {
         // A headless run (snapshots, scripts) neither signs in nor opens devices.
-        if rune::is_headless() {
-            return State::new(None, Default::default(), &Launch::default());
+        if headless {
+            return State::new(None, Default::default(), &Launch { menubar: launch.menubar, ..Launch::default() });
         }
         let mut s = State::new(Some(handle), settings::load(), &launch);
+        s.menubar = bar;
         app::start(&mut s, &launch);
+        if let Some(bar) = &s.menubar {
+            bar.sync(&s);
+        }
         s
     })
     .run();

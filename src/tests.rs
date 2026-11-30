@@ -47,7 +47,7 @@ fn sign_in_waits_for_every_field() {
 
 #[test]
 fn the_launch_details_fill_the_form_and_focus_what_is_missing() {
-    let launch = Launch { url: Some("box:3000".into()), email: None, password: None };
+    let launch = Launch { url: Some("box:3000".into()), ..Launch::default() };
     let s = State::new(None, Default::default(), &launch);
     assert_eq!(s.url.text, "box:3000");
     assert!(s.email.focused);
@@ -165,4 +165,38 @@ fn without_a_feed_what_you_type_shows_with_a_note() {
     assert_eq!(rt.state.draft.text, "", "the field empties");
     assert!(element(&rt, "line-0").is_some(), "the line shows");
     assert!(element(&rt, "no-feed").and_then(|e| e.text).unwrap().contains("doesn't send its transcript"));
+}
+
+#[test]
+fn the_menu_bar_panel_fits_the_room() {
+    let mut s = State::new(None, Default::default(), &Launch { menubar: true, ..Launch::default() });
+    assert!(s.compact);
+    s.screen = Screen::Room;
+    s.room_link = Link::Up;
+    s.voice_link = Link::Up;
+    s.calling = true;
+    let (w, h) = crate::menubar::PANEL;
+    let mut rt = Runtime::new(s, view, (w, h), Env { system_dark: true, scale: 1.0 });
+    rt.frame(0.0);
+    settle(&mut rt);
+    for key in ["header", "sign-out", "orb", "caption", "mute", "draft", "call"] {
+        let r = element(&rt, key).unwrap_or_else(|| panic!("{key} is shown")).rect;
+        assert!(
+            r[0] >= 0.0 && r[1] >= 0.0 && r[0] + r[2] <= w + 0.5 && r[1] + r[3] <= h + 0.5,
+            "{key} inside the panel: {r:?}"
+        );
+    }
+    let draft = element(&rt, "draft").unwrap().rect;
+    assert!(draft[2] >= 120.0, "room to type: {draft:?}");
+
+    // A long refusal under the orb wraps, and the transcript makes room for it.
+    rt.state.voice_link = Link::Refused(
+        "The microphone can't be used: The requested audio device is not available. It may have been disconnected."
+            .into(),
+    );
+    rt.state.calling = false;
+    settle(&mut rt);
+    let caption = element(&rt, "caption").unwrap().rect;
+    let footer = element(&rt, "footer").unwrap().rect;
+    assert!(caption[1] + caption[3] <= footer[1], "the caption {caption:?} stays above the footer {footer:?}");
 }

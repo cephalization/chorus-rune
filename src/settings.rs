@@ -67,12 +67,14 @@ pub fn forget_session_cookie() {
 /// Connection details from the command line and the environment, which win over what was saved.
 ///
 /// `--url <address>`, `--email <email>` or `CHORUS_URL`, `CHORUS_EMAIL`; `CHORUS_PASSWORD` signs in
-/// at launch without the form.
+/// at launch without the form. `--menubar` (or `CHORUS_MENUBAR=1`) runs the app from the menu bar.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Launch {
     pub url: Option<String>,
     pub email: Option<String>,
     pub password: Option<String>,
+    /// Run from the menu bar: no Dock icon, the room in a panel under the menu bar glyph.
+    pub menubar: bool,
 }
 
 impl Launch {
@@ -93,6 +95,8 @@ impl Launch {
             url: some(flag("--url")).or_else(|| some(env("CHORUS_URL"))),
             email: some(flag("--email")).or_else(|| some(env("CHORUS_EMAIL"))),
             password: some(env("CHORUS_PASSWORD")),
+            menubar: args.iter().any(|a| a == "--menubar")
+                || env("CHORUS_MENUBAR").is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes")),
         }
     }
 }
@@ -115,5 +119,14 @@ mod tests {
         assert_eq!(l.password.as_deref(), Some("secret-pw"));
         let l = Launch::from(&[], |k| (k == "CHORUS_URL").then(|| " ".to_string()));
         assert_eq!(l, Launch::default(), "blank is unset");
+    }
+
+    #[test]
+    fn menubar_from_the_flag_or_the_environment() {
+        let args = vec!["--menubar".to_string()];
+        assert!(Launch::from(&args, |_| None).menubar);
+        assert!(Launch::from(&[], |k| (k == "CHORUS_MENUBAR").then(|| "1".to_string())).menubar);
+        assert!(!Launch::from(&[], |k| (k == "CHORUS_MENUBAR").then(|| "0".to_string())).menubar);
+        assert!(!Launch::from(&[], |_| None).menubar);
     }
 }
